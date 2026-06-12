@@ -60,6 +60,8 @@ export interface NitroPluginContext {
 
   _isRolldown?: boolean;
   _initialized?: boolean;
+  /** The nitro environment's dev runtime is owned by another plugin (e.g. @cloudflare/vite-plugin). */
+  _externalEnv?: boolean;
   _envRunner?: RunnerManager;
   _initPromise?: Promise<RunnerManager>;
   _viteEnvs?: Map<string, string>;

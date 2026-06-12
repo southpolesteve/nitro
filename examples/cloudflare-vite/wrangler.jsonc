@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nitro-cf-vite-spike",
+  "main": "./worker-entry.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Route API paths to the worker ahead of Vite's transform middleware —
+  // Nitro's file-based api/ convention collides with module URLs otherwise.
+  // A real Nitro integration would generate these from its route table.
+  "assets": { "run_worker_first": ["/api/*"] },
+  "kv_namespaces": [{ "binding": "SPIKE_KV", "id": "spike-kv-local" }],
+  "durable_objects": {
+    "bindings": [{ "name": "COUNTER", "class_name": "Counter" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Counter"] }],
+  "vars": { "DEPLOY_ENV": "production" },
+  "env": {
+    "staging": {
+      "vars": { "DEPLOY_ENV": "staging" },
+      "kv_namespaces": [{ "binding": "SPIKE_KV", "id": "spike-kv-staging" }],
+      "durable_objects": {
+        "bindings": [{ "name": "COUNTER", "class_name": "Counter" }]
+      }
+    }
+  }
+}

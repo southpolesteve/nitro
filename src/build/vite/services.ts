@@ -6,12 +6,27 @@ export function viteServicesTemplate(ctx: NitroPluginContext): string {
   const serviceNames = Object.keys(ctx.services);
 
   if (ctx.nitro!.options.dev) {
+    // When the nitro environment's dev runtime is owned by another plugin
+    // (e.g. running inside workerd via @cloudflare/vite-plugin), service
+    // module runners are not available in-process. Fall back to looping
+    // requests back to the Vite dev server over HTTP, where Nitro's dev
+    // middleware dispatches them to the service environment.
     return /* js */ `
+function httpServiceProxy(name) {
+  return {
+    fetch(req) {
+      const headers = new Headers(req.headers);
+      headers.set("x-nitro-vite-service", name);
+      return fetch(new Request(req, { headers, redirect: "manual" }));
+    }
+  };
+}
+
 export const viteServices = {
 ${serviceNames
   .map(
     (name) =>
-      `  get [${JSON.stringify(name)}]() { return globalThis.__nitro_vite_envs__[${JSON.stringify(name)}] }`
+      `  get [${JSON.stringify(name)}]() { return globalThis.__nitro_vite_envs__?.[${JSON.stringify(name)}] ?? httpServiceProxy(${JSON.stringify(name)}) }`
   )
   .join(",\n")}
 };
@@ -57,7 +72,7 @@ ${serviceEntries
 // runtime modules. In dev, imports are proxied to the Nitro environment via
 // __VITE_ENVIRONMENT_RUNNER_IMPORT__. In prod, they are externalized (see createServiceEnvironment).
 const NITRO_PROXY_PREFIX = "\0nitro-env-proxy:";
-export function nitroDevServiceProxy(): VitePlugin {
+export function nitroDevServiceProxy(ctx: NitroPluginContext): VitePlugin {
   return {
     name: "nitro:dev-service-proxy",
     enforce: "pre",
@@ -67,6 +82,11 @@ export function nitroDevServiceProxy(): VitePlugin {
     resolveId: {
       filter: { id: /^nitro(\/|$)/ },
       handler(id) {
+        // With an externally-owned nitro environment there is no in-process
+        // runner to proxy through; let services resolve nitro normally.
+        if (ctx._externalEnv) {
+          return;
+        }
         if (id === "nitro" || id.startsWith("nitro/")) {
           return { id: NITRO_PROXY_PREFIX + id, moduleSideEffects: false };
         }

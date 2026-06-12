@@ -121,6 +121,11 @@ export class FetchableDevEnvironment extends DevEnvironment {
 export async function configureViteDevServer(ctx: NitroPluginContext, server: ViteDevServer) {
   const nitro = ctx.nitro!;
   const nitroEnv = server.environments.nitro as FetchableDevEnvironment;
+  // Another plugin (e.g. @cloudflare/vite-plugin) may own the nitro environment's
+  // dev runtime. In that case skip Nitro's runner wiring and let that plugin's
+  // middleware dispatch requests.
+  const isExternalEnv = !(nitroEnv instanceof FetchableDevEnvironment);
+  ctx._externalEnv = isExternalEnv;
 
   // Restart with nitro.config changes
   const nitroConfigFile = nitro.options._c12.configFile;
@@ -129,7 +134,7 @@ export async function configureViteDevServer(ctx: NitroPluginContext, server: Vi
   }
 
   // Websocket
-  if (nitro.options.features.websocket ?? nitro.options.experimental.websocket) {
+  if (!isExternalEnv && (nitro.options.features.websocket ?? nitro.options.experimental.websocket)) {
     server.httpServer!.on("upgrade", (req, socket, head) => {
       const protocol = req.headers["sec-websocket-protocol"];
       if (protocol?.startsWith("vite-")) {
@@ -180,7 +185,7 @@ export async function configureViteDevServer(ctx: NitroPluginContext, server: Vi
   });
 
   // Worker => Host RPC
-  nitroEnv.devServer.onMessage(async (message: any) => {
+  nitroEnv.devServer?.onMessage(async (message: any) => {
     if (message?.__rpc === "transformHTML") {
       try {
         const html = (await server.transformIndexHtml("/", message.data)).replace(
@@ -215,6 +220,31 @@ export async function configureViteDevServer(ctx: NitroPluginContext, server: Vi
     }
     nodeReq._nitroHandled = true;
 
+    // Service loopback from an externally-owned environment runtime (e.g.
+    // workerd): dispatch to the requested service environment directly.
+    const serviceHeader = nodeReq.headers["x-nitro-vite-service"];
+    if (typeof serviceHeader === "string") {
+      const serviceEnv = server.environments[serviceHeader];
+      if (serviceEnv instanceof FetchableDevEnvironment) {
+        try {
+          const req = new NodeRequest({ req: nodeReq, res: nodeRes });
+          // Pass explicit init: env-runner's runners drop Request properties
+          // when forwarding, and the runner dispatches by `x-vite-env` header.
+          const headers = new Headers(req.headers);
+          headers.set("x-vite-env", serviceHeader);
+          const hasBody = req.method !== "GET" && req.method !== "HEAD";
+          const res = await (serviceEnv.devServer.fetch as any)(req.url, {
+            method: req.method,
+            headers,
+            ...(hasBody ? { body: req.body, duplex: "half" } : {}),
+          });
+          return await sendNodeResponse(nodeRes, res);
+        } catch (error) {
+          return next(error);
+        }
+      }
+    }
+
     const baseURL = nitro.options.baseURL || "/";
     const originalURL = nodeReq.url;
     if (baseURL !== "/") {
@@ -231,6 +261,11 @@ export async function configureViteDevServer(ctx: NitroPluginContext, server: Vi
       }
       if (devAppRes.status !== 404) {
         return await sendNodeResponse(nodeRes, devAppRes);
+      }
+
+      // Let the external environment owner's middleware handle the request
+      if (isExternalEnv) {
+        return next();
       }
 
       // Dispatch the request to the nitro environment
